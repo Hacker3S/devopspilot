@@ -1,0 +1,47 @@
+
+name: DevOpsPilot Demo Pipeline
+
+on:
+  push:
+    branches:
+      - feature/github-integration
+
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: "Intentionally fail the pipeline"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    name: Application Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Initialize pipeline
+        run: echo "DevOpsPilot pipeline started"
+
+      - name: Check application
+        run: echo "Application validation successful"
+
+      - name: Simulate application failure
+        if: ${{ inputs.simulate_failure == true }}
+        run: |
+          echo "Simulated application health check failed"
+          exit 1
+
+      - name: Complete validation
+        run: echo "Pipeline completed successfully"
+
+  security:
+    name: Security Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check security configuration
+        run: echo "Demo security validation completed"
