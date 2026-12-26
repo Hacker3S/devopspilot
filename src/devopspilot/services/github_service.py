@@ -67,3 +67,103 @@ def summarize_workflow_runs(
         "returned_count": len(runs),
         "workflow_runs": runs,
     }
+
+
+def summarize_workflow_step(
+    step: dict[str, Any],
+) -> dict[str, Any]:
+    """Extract relevant workflow step information."""
+
+    return {
+        "number": step.get("number"),
+        "name": step.get("name"),
+        "status": step.get("status"),
+        "conclusion": step.get("conclusion"),
+        "started_at": step.get("started_at"),
+        "completed_at": step.get("completed_at"),
+    }
+
+
+def summarize_workflow_job(
+    job: dict[str, Any],
+) -> dict[str, Any]:
+    """Extract relevant workflow job information."""
+
+    steps = [summarize_workflow_step(step) for step in job.get("steps", [])]
+
+    failed_steps = [step for step in steps if step["conclusion"] == "failure"]
+
+    return {
+        "id": job.get("id"),
+        "name": job.get("name"),
+        "status": job.get("status"),
+        "conclusion": job.get("conclusion"),
+        "started_at": job.get("started_at"),
+        "completed_at": job.get("completed_at"),
+        "runner_name": job.get("runner_name"),
+        "url": job.get("html_url"),
+        "steps": steps,
+        "failed_steps": failed_steps,
+        "failed_step_count": len(failed_steps),
+    }
+
+
+def summarize_workflow_jobs(
+    response: dict[str, Any],
+) -> dict[str, Any]:
+    """Analyze workflow jobs and identify failures."""
+
+    jobs = [summarize_workflow_job(job) for job in response.get("jobs", [])]
+
+    successful_jobs = [
+        job
+        for job in jobs
+        if job["status"] == "completed" and job["conclusion"] == "success"
+    ]
+
+    failed_jobs = [job for job in jobs if job["conclusion"] == "failure"]
+
+    pending_jobs = [job for job in jobs if job["status"] != "completed"]
+
+    other_jobs = [
+        job
+        for job in jobs
+        if job["status"] == "completed"
+        and job["conclusion"]
+        not in (
+            "success",
+            "failure",
+        )
+    ]
+
+    returned_count = len(jobs)
+    total_count = response.get("total_count")
+
+    data_complete = isinstance(total_count, int) and total_count == returned_count
+
+    success_rate = (
+        round(
+            len(successful_jobs) / returned_count * 100,
+            2,
+        )
+        if returned_count > 0
+        else None
+    )
+
+    return {
+        "total_count": total_count,
+        "returned_count": returned_count,
+        "data_complete": data_complete,
+        "successful_jobs": len(successful_jobs),
+        "failed_jobs": len(failed_jobs),
+        "pending_jobs": len(pending_jobs),
+        "other_jobs": len(other_jobs),
+        "success_rate": success_rate,
+        "all_jobs_successful": (
+            data_complete
+            and returned_count > 0
+            and len(successful_jobs) == returned_count
+        ),
+        "failed_job_details": failed_jobs,
+        "jobs": jobs,
+    }

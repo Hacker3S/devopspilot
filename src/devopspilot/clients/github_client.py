@@ -148,6 +148,46 @@ class GitHubClient:
 
         return self._get(endpoint)
 
+    def list_workflow_jobs(
+        self,
+        run_id: int,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Retrieve jobs belonging to a workflow run."""
+
+        if run_id <= 0:
+            raise ValueError("Run ID must be greater than zero.")
+
+        if not 1 <= limit <= 100:
+            raise ValueError("Limit must be between 1 and 100.")
+
+        endpoint = (
+            f"/repos/{self.config.owner}/{self.config.repo}/actions/runs/{run_id}/jobs"
+        )
+
+        return self._get(
+            endpoint,
+            params={
+                "per_page": limit,
+                "filter": "latest",
+            },
+        )
+
+    def get_workflow_job(
+        self,
+        job_id: int,
+    ) -> dict[str, Any]:
+        """Retrieve details of a specific workflow job."""
+
+        if job_id <= 0:
+            raise ValueError("Job ID must be greater than zero.")
+
+        endpoint = (
+            f"/repos/{self.config.owner}/{self.config.repo}/actions/jobs/{job_id}"
+        )
+
+        return self._get(endpoint)
+
     def close(self) -> None:
         """Close the HTTP client."""
 
