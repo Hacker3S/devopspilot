@@ -1,8 +1,9 @@
+import re
 from typing import Any
 
 import httpx
 
-from devopspilot.config import GitHubConfig
+from devopspilot.config import GITHUB_API_URL, GitHubConfig
 from devopspilot.exceptions import (
     GitHubAPIError,
     GitHubAuthenticationError,
@@ -12,21 +13,56 @@ from devopspilot.exceptions import (
     GitHubRateLimitError,
 )
 
+ALLOWED_ENDPOINTS = re.compile(
+    r"/(?:"
+    r"user"
+    r"|repos/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+"
+    r"(?:"
+    r"/actions/workflows"
+    r"|/actions/runs"
+    r"|/actions/runs/[1-9][0-9]*"
+    r"|/actions/runs/[1-9][0-9]*/jobs"
+    r"|/actions/jobs/[1-9][0-9]*"
+    r")?"
+    r")"
+)
+
 
 class GitHubClient:
     """Reusable read-only GitHub REST API client."""
 
-    def __init__(self, config: GitHubConfig) -> None:
+    def __init__(
+        self,
+        config: GitHubConfig,
+        *,
+        transport: httpx.MockTransport | None = None,
+    ) -> None:
+        """Initialize a secure, read-only GitHub client."""
+
         self.config = config
 
         self.client = httpx.Client(
-            base_url=config.base_url,
+            base_url=GITHUB_API_URL,
             timeout=config.timeout,
             headers={
                 "Authorization": f"Bearer {config.token}",
                 "Accept": "application/vnd.github+json",
             },
+            verify=True,
+            follow_redirects=False,
+            trust_env=False,
+            transport=transport,
         )
+
+    @staticmethod
+    def _validate_endpoint(endpoint: str) -> None:
+        """Reject unauthorized or malformed API paths."""
+
+        if not ALLOWED_ENDPOINTS.fullmatch(endpoint):
+            raise ValueError("Unauthorized or invalid GitHub API endpoint.")
+
+        if any(part in {".", ".."} for part in endpoint.split("/")):
+            raise ValueError("Invalid GitHub API path.")
 
     def _get(
         self,
@@ -34,6 +70,8 @@ class GitHubClient:
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Execute an authenticated GET request."""
+
+        self._validate_endpoint(endpoint)
 
         try:
             response = self.client.get(
@@ -44,6 +82,8 @@ class GitHubClient:
         except httpx.RequestError as error:
             raise GitHubConnectionError("Unable to connect to GitHub.") from error
 
+        if 300 <= response.status_code < 400:
+            raise GitHubAPIError("Unexpected redirect from GitHub API.")
         if response.status_code == 401:
             raise GitHubAuthenticationError("GitHub authentication failed.")
 
