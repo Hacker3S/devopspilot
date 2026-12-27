@@ -65,6 +65,33 @@ class GitHubRateLimitError(GitHubAPIError):
     retryable = True
     public_message = "GitHub API rate limit exceeded."
 
+    def __init__(
+        self,
+        message: str = "GitHub API rate limit exceeded.",
+        *,
+        retry_after_seconds: int = 60,
+        rate_limit_type: str = "unknown",
+        rate_limit: dict | None = None,
+    ) -> None:
+        super().__init__(message)
+
+        self.retry_after_seconds = max(1, retry_after_seconds)
+        self.rate_limit_type = rate_limit_type
+        self.rate_limit = rate_limit
+
+    def to_dict(self) -> dict:
+        response = super().to_dict()
+
+        response["error"].update(
+            {
+                "retry_after_seconds": self.retry_after_seconds,
+                "rate_limit_type": self.rate_limit_type,
+                "rate_limit": self.rate_limit,
+            }
+        )
+
+        return response
+
 
 class GitHubConnectionError(GitHubAPIError):
     """GitHub connection failure."""

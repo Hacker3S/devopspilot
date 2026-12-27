@@ -1,3 +1,4 @@
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -82,3 +83,27 @@ class RateLimitInfo:
             "retry_after": self.retry_after,
             "exhausted": self.exhausted,
         }
+
+    def recommended_retry_delay(
+        self,
+        now: datetime | None = None,
+    ) -> int:
+        """Calculate a conservative retry delay in seconds."""
+
+        if now is None:
+            now = datetime.now(UTC)
+
+        delays = []
+
+        if self.retry_after is not None:
+            delays.append(self.retry_after)
+
+        if self.exhausted and self.reset_at is not None:
+            remaining_seconds = self.reset_timestamp - now.timestamp()
+
+            delays.append(max(0, math.ceil(remaining_seconds)) + 1)
+
+        if not delays:
+            return 60
+
+        return max(1, *delays)

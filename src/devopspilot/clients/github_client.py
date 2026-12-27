@@ -1,5 +1,7 @@
+import math
 import re
-from typing import Any
+import time
+from typing import Any, Self
 
 import httpx
 
@@ -11,6 +13,7 @@ from devopspilot.exceptions import (
     GitHubNotFoundError,
     GitHubPermissionError,
     GitHubRateLimitError,
+    InputValidationError,
 )
 from devopspilot.models.rate_limit import RateLimitInfo
 
@@ -42,6 +45,8 @@ class GitHubClient:
 
         self.config = config
         self.rate_limit = RateLimitInfo()
+        self._blocked_until = 0.0
+        self._rate_limit_type = "unknown"
 
         self.client = httpx.Client(
             base_url=GITHUB_API_URL,
@@ -61,10 +66,10 @@ class GitHubClient:
         """Reject unauthorized or malformed API paths."""
 
         if not ALLOWED_ENDPOINTS.fullmatch(endpoint):
-            raise ValueError("Unauthorized or invalid GitHub API endpoint.")
+            raise InputValidationError("Unauthorized or invalid GitHub API endpoint.")
 
         if any(part in {".", ".."} for part in endpoint.split("/")):
-            raise ValueError("Invalid GitHub API path.")
+            raise InputValidationError("Invalid GitHub API path.")
 
     def _get(
         self,
@@ -75,6 +80,17 @@ class GitHubClient:
 
         self._validate_endpoint(endpoint)
 
+        # Prevent requests during an active cooldown.
+        remaining_wait = self._blocked_until - time.monotonic()
+
+        if remaining_wait > 0:
+            raise GitHubRateLimitError(
+                retry_after_seconds=math.ceil(remaining_wait),
+                rate_limit_type=self._rate_limit_type,
+                rate_limit=self.rate_limit.to_dict(),
+            )
+
+        # Execute the HTTP request.
         try:
             response = self.client.get(
                 endpoint,
@@ -84,29 +100,74 @@ class GitHubClient:
         except httpx.RequestError as error:
             raise GitHubConnectionError("Unable to connect to GitHub.") from error
 
+        # Capture rate-limit metadata from the response.
         self.rate_limit = RateLimitInfo.from_headers(response.headers)
 
+        # Reject unexpected redirects.
         if 300 <= response.status_code < 400:
             raise GitHubAPIError("Unexpected redirect from GitHub API.")
 
+        # Handle authentication errors.
         if response.status_code == 401:
             raise GitHubAuthenticationError("GitHub authentication failed.")
 
-        if response.status_code == 429 or (
+        # Detect secondary rate-limit responses.
+        secondary_limit = False
+
+        if response.status_code in (403, 429):
+            try:
+                error_body = response.json()
+
+                if isinstance(error_body, dict):
+                    message = str(error_body.get("message", "")).lower()
+
+                    secondary_limit = (
+                        "secondary rate limit" in message
+                        or "abuse detection" in message
+                    )
+
+            except ValueError:
+                pass
+
+        # Detect primary, secondary, and unknown rate limits.
+        is_rate_limited = response.status_code == 429 or (
             response.status_code == 403
             and (
-                response.headers.get("X-RateLimit-Remaining") == "0"
+                self.rate_limit.exhausted
                 or "Retry-After" in response.headers
+                or secondary_limit
             )
-        ):
-            raise GitHubRateLimitError("GitHub API rate limit exceeded.")
+        )
 
+        if is_rate_limited:
+            if self.rate_limit.exhausted:
+                self._rate_limit_type = "primary"
+
+            elif secondary_limit:
+                self._rate_limit_type = "secondary"
+
+            else:
+                self._rate_limit_type = "unknown"
+
+            retry_delay = self.rate_limit.recommended_retry_delay()
+
+            self._blocked_until = time.monotonic() + retry_delay
+
+            raise GitHubRateLimitError(
+                retry_after_seconds=retry_delay,
+                rate_limit_type=self._rate_limit_type,
+                rate_limit=self.rate_limit.to_dict(),
+            )
+
+        # Handle ordinary permission errors.
         if response.status_code == 403:
             raise GitHubPermissionError("GitHub denied access to this resource.")
 
+        # Handle missing or inaccessible resources.
         if response.status_code == 404:
             raise GitHubNotFoundError("GitHub resource not found or inaccessible.")
 
+        # Handle all remaining HTTP errors.
         try:
             response.raise_for_status()
 
@@ -115,12 +176,14 @@ class GitHubClient:
                 f"GitHub API returned HTTP {response.status_code}."
             ) from error
 
+        # Parse the JSON response.
         try:
             data = response.json()
 
         except ValueError as error:
             raise GitHubAPIError("GitHub returned an invalid JSON response.") from error
 
+        # Validate the response format.
         if not isinstance(data, dict):
             raise GitHubAPIError("Unexpected GitHub response format.")
 
@@ -145,7 +208,7 @@ class GitHubClient:
         """Retrieve repository workflows."""
 
         if not 1 <= limit <= 100:
-            raise ValueError("Limit must be between 1 and 100.")
+            raise InputValidationError("Limit must be between 1 and 100.")
 
         endpoint = f"/repos/{self.config.owner}/{self.config.repo}/actions/workflows"
 
@@ -162,7 +225,7 @@ class GitHubClient:
         """Retrieve recent workflow runs."""
 
         if not 1 <= limit <= 100:
-            raise ValueError("Limit must be between 1 and 100.")
+            raise InputValidationError("Limit must be between 1 and 100.")
 
         endpoint = f"/repos/{self.config.owner}/{self.config.repo}/actions/runs"
 
@@ -185,7 +248,7 @@ class GitHubClient:
         """Retrieve a specific workflow run."""
 
         if run_id <= 0:
-            raise ValueError("Run ID must be greater than zero.")
+            raise InputValidationError("Run ID must be greater than zero.")
 
         endpoint = (
             f"/repos/{self.config.owner}/{self.config.repo}/actions/runs/{run_id}"
@@ -201,10 +264,10 @@ class GitHubClient:
         """Retrieve jobs belonging to a workflow run."""
 
         if run_id <= 0:
-            raise ValueError("Run ID must be greater than zero.")
+            raise InputValidationError("Run ID must be greater than zero.")
 
         if not 1 <= limit <= 100:
-            raise ValueError("Limit must be between 1 and 100.")
+            raise InputValidationError("Limit must be between 1 and 100.")
 
         endpoint = (
             f"/repos/{self.config.owner}/{self.config.repo}/actions/runs/{run_id}/jobs"
@@ -225,7 +288,7 @@ class GitHubClient:
         """Retrieve details of a specific workflow job."""
 
         if job_id <= 0:
-            raise ValueError("Job ID must be greater than zero.")
+            raise InputValidationError("Job ID must be greater than zero.")
 
         endpoint = (
             f"/repos/{self.config.owner}/{self.config.repo}/actions/jobs/{job_id}"
@@ -238,7 +301,7 @@ class GitHubClient:
 
         self.client.close()
 
-    def __enter__(self) -> "GitHubClient":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(
