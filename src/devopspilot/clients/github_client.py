@@ -12,6 +12,7 @@ from devopspilot.exceptions import (
     GitHubPermissionError,
     GitHubRateLimitError,
 )
+from devopspilot.models.rate_limit import RateLimitInfo
 
 ALLOWED_ENDPOINTS = re.compile(
     r"/(?:"
@@ -40,6 +41,7 @@ class GitHubClient:
         """Initialize a secure, read-only GitHub client."""
 
         self.config = config
+        self.rate_limit = RateLimitInfo()
 
         self.client = httpx.Client(
             base_url=GITHUB_API_URL,
@@ -82,8 +84,11 @@ class GitHubClient:
         except httpx.RequestError as error:
             raise GitHubConnectionError("Unable to connect to GitHub.") from error
 
+        self.rate_limit = RateLimitInfo.from_headers(response.headers)
+
         if 300 <= response.status_code < 400:
             raise GitHubAPIError("Unexpected redirect from GitHub API.")
+
         if response.status_code == 401:
             raise GitHubAuthenticationError("GitHub authentication failed.")
 
