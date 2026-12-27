@@ -4,8 +4,6 @@ from typing import Any
 def summarize_workflow(
     workflow: dict[str, Any],
 ) -> dict[str, Any]:
-    """Extract relevant workflow information."""
-
     return {
         "id": workflow.get("id"),
         "name": workflow.get("name"),
@@ -18,8 +16,6 @@ def summarize_workflow(
 def summarize_workflow_run(
     run: dict[str, Any],
 ) -> dict[str, Any]:
-    """Extract relevant workflow execution information."""
-
     status = run.get("status")
     conclusion = run.get("conclusion")
 
@@ -42,8 +38,6 @@ def summarize_workflow_run(
 def summarize_workflows(
     response: dict[str, Any],
 ) -> dict[str, Any]:
-    """Summarize a workflow list response."""
-
     workflows = [
         summarize_workflow(workflow) for workflow in response.get("workflows", [])
     ]
@@ -58,8 +52,6 @@ def summarize_workflows(
 def summarize_workflow_runs(
     response: dict[str, Any],
 ) -> dict[str, Any]:
-    """Summarize a workflow run list response."""
-
     runs = [summarize_workflow_run(run) for run in response.get("workflow_runs", [])]
 
     return {
@@ -72,8 +64,6 @@ def summarize_workflow_runs(
 def summarize_workflow_step(
     step: dict[str, Any],
 ) -> dict[str, Any]:
-    """Extract relevant workflow step information."""
-
     return {
         "number": step.get("number"),
         "name": step.get("name"),
@@ -87,8 +77,6 @@ def summarize_workflow_step(
 def summarize_workflow_job(
     job: dict[str, Any],
 ) -> dict[str, Any]:
-    """Extract relevant workflow job information."""
-
     steps = [summarize_workflow_step(step) for step in job.get("steps", [])]
 
     failed_steps = [step for step in steps if step["conclusion"] == "failure"]
@@ -111,8 +99,6 @@ def summarize_workflow_job(
 def summarize_workflow_jobs(
     response: dict[str, Any],
 ) -> dict[str, Any]:
-    """Analyze workflow jobs and identify failures."""
-
     jobs = [summarize_workflow_job(job) for job in response.get("jobs", [])]
 
     successful_jobs = [
@@ -121,7 +107,11 @@ def summarize_workflow_jobs(
         if job["status"] == "completed" and job["conclusion"] == "success"
     ]
 
-    failed_jobs = [job for job in jobs if job["conclusion"] == "failure"]
+    failed_jobs = [
+        job
+        for job in jobs
+        if job["status"] == "completed" and job["conclusion"] == "failure"
+    ]
 
     pending_jobs = [job for job in jobs if job["status"] != "completed"]
 
@@ -129,17 +119,30 @@ def summarize_workflow_jobs(
         job
         for job in jobs
         if job["status"] == "completed"
-        and job["conclusion"]
-        not in (
-            "success",
-            "failure",
-        )
+        and job["conclusion"] not in ("success", "failure")
     ]
 
     returned_count = len(jobs)
     total_count = response.get("total_count")
+    pagination = response.get("pagination")
 
-    data_complete = isinstance(total_count, int) and total_count == returned_count
+    count_matches = (
+        type(total_count) is int and total_count >= 0 and total_count == returned_count
+    )
+
+    if pagination is None:
+        data_complete = count_matches
+
+    elif isinstance(pagination, dict):
+        data_complete = (
+            count_matches
+            and pagination.get("data_complete") is True
+            and pagination.get("returned_count") == returned_count
+            and pagination.get("total_count") == total_count
+        )
+
+    else:
+        data_complete = False
 
     success_rate = (
         round(
@@ -154,6 +157,7 @@ def summarize_workflow_jobs(
         "total_count": total_count,
         "returned_count": returned_count,
         "data_complete": data_complete,
+        "pagination": pagination,
         "successful_jobs": len(successful_jobs),
         "failed_jobs": len(failed_jobs),
         "pending_jobs": len(pending_jobs),

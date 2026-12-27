@@ -15,6 +15,10 @@ from devopspilot.exceptions import (
     GitHubRateLimitError,
     InputValidationError,
 )
+from devopspilot.models.pagination import (
+    PaginationConfig,
+    PaginationInfo,
+)
 from devopspilot.models.rate_limit import RateLimitInfo
 
 ALLOWED_ENDPOINTS = re.compile(
@@ -33,7 +37,7 @@ ALLOWED_ENDPOINTS = re.compile(
 
 
 class GitHubClient:
-    """Reusable read-only GitHub REST API client."""
+    """Secure, read-only GitHub REST API client."""
 
     def __init__(
         self,
@@ -41,8 +45,6 @@ class GitHubClient:
         *,
         transport: httpx.MockTransport | None = None,
     ) -> None:
-        """Initialize a secure, read-only GitHub client."""
-
         self.config = config
         self.rate_limit = RateLimitInfo()
         self._blocked_until = 0.0
@@ -63,8 +65,6 @@ class GitHubClient:
 
     @staticmethod
     def _validate_endpoint(endpoint: str) -> None:
-        """Reject unauthorized or malformed API paths."""
-
         if not ALLOWED_ENDPOINTS.fullmatch(endpoint):
             raise InputValidationError("Unauthorized or invalid GitHub API endpoint.")
 
@@ -76,11 +76,8 @@ class GitHubClient:
         endpoint: str,
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Execute an authenticated GET request."""
-
         self._validate_endpoint(endpoint)
 
-        # Prevent requests during an active cooldown.
         remaining_wait = self._blocked_until - time.monotonic()
 
         if remaining_wait > 0:
@@ -90,7 +87,6 @@ class GitHubClient:
                 rate_limit=self.rate_limit.to_dict(),
             )
 
-        # Execute the HTTP request.
         try:
             response = self.client.get(
                 endpoint,
@@ -100,18 +96,14 @@ class GitHubClient:
         except httpx.RequestError as error:
             raise GitHubConnectionError("Unable to connect to GitHub.") from error
 
-        # Capture rate-limit metadata from the response.
         self.rate_limit = RateLimitInfo.from_headers(response.headers)
 
-        # Reject unexpected redirects.
         if 300 <= response.status_code < 400:
             raise GitHubAPIError("Unexpected redirect from GitHub API.")
 
-        # Handle authentication errors.
         if response.status_code == 401:
             raise GitHubAuthenticationError("GitHub authentication failed.")
 
-        # Detect secondary rate-limit responses.
         secondary_limit = False
 
         if response.status_code in (403, 429):
@@ -129,7 +121,6 @@ class GitHubClient:
             except ValueError:
                 pass
 
-        # Detect primary, secondary, and unknown rate limits.
         is_rate_limited = response.status_code == 429 or (
             response.status_code == 403
             and (
@@ -159,15 +150,12 @@ class GitHubClient:
                 rate_limit=self.rate_limit.to_dict(),
             )
 
-        # Handle ordinary permission errors.
         if response.status_code == 403:
             raise GitHubPermissionError("GitHub denied access to this resource.")
 
-        # Handle missing or inaccessible resources.
         if response.status_code == 404:
             raise GitHubNotFoundError("GitHub resource not found or inaccessible.")
 
-        # Handle all remaining HTTP errors.
         try:
             response.raise_for_status()
 
@@ -176,27 +164,125 @@ class GitHubClient:
                 f"GitHub API returned HTTP {response.status_code}."
             ) from error
 
-        # Parse the JSON response.
         try:
             data = response.json()
 
         except ValueError as error:
             raise GitHubAPIError("GitHub returned an invalid JSON response.") from error
 
-        # Validate the response format.
         if not isinstance(data, dict):
             raise GitHubAPIError("Unexpected GitHub response format.")
 
         return data
 
-    def get_authenticated_user(self) -> dict[str, Any]:
-        """Retrieve the authenticated GitHub user."""
+    def _paginate(
+        self,
+        endpoint: str,
+        collection_key: str,
+        pagination: PaginationConfig,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Retrieve a bounded collection using controlled page numbers."""
 
+        self._validate_endpoint(endpoint)
+
+        records: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+
+        total_count: int | None = None
+        pages_fetched = 0
+        duplicate_count = 0
+        consistent = True
+
+        for page in range(1, pagination.max_pages + 1):
+            query = {
+                **(params or {}),
+                "per_page": pagination.page_size,
+                "page": page,
+            }
+
+            response = self._get(
+                endpoint,
+                params=query,
+            )
+
+            pages_fetched += 1
+
+            reported_total = response.get("total_count")
+
+            if type(reported_total) is not int or reported_total < 0:
+                raise GitHubAPIError("Invalid collection total from GitHub.")
+
+            if total_count is None:
+                total_count = reported_total
+
+            elif total_count != reported_total:
+                consistent = False
+                total_count = max(total_count, reported_total)
+
+            items = response.get(collection_key)
+
+            if not isinstance(items, list):
+                raise GitHubAPIError("Invalid paginated collection from GitHub.")
+
+            if len(items) > pagination.page_size:
+                raise GitHubAPIError(
+                    "GitHub response exceeded the requested page size."
+                )
+
+            for item in items:
+                if not isinstance(item, dict):
+                    raise GitHubAPIError("Invalid collection record.")
+
+                item_id = item.get("id")
+
+                if type(item_id) is not int or item_id <= 0:
+                    raise GitHubAPIError("Invalid collection record ID.")
+
+                if item_id in seen_ids:
+                    duplicate_count += 1
+                    continue
+
+                seen_ids.add(item_id)
+                records.append(item)
+
+            if len(records) > total_count:
+                consistent = False
+
+            if len(records) >= total_count:
+                break
+
+            if len(items) < pagination.page_size:
+                consistent = False
+                break
+
+        limit_reached = (
+            pages_fetched == pagination.max_pages
+            and total_count is not None
+            and len(records) < total_count
+        )
+
+        info = PaginationInfo(
+            total_count=total_count,
+            returned_count=len(records),
+            pages_fetched=pages_fetched,
+            page_size=pagination.page_size,
+            max_pages=pagination.max_pages,
+            duplicate_count=duplicate_count,
+            limit_reached=limit_reached,
+            consistent=consistent,
+        )
+
+        return {
+            "total_count": total_count,
+            collection_key: records,
+            "pagination": info.to_dict(),
+        }
+
+    def get_authenticated_user(self) -> dict[str, Any]:
         return self._get("/user")
 
     def get_repository(self) -> dict[str, Any]:
-        """Retrieve configured repository information."""
-
         endpoint = f"/repos/{self.config.owner}/{self.config.repo}"
 
         return self._get(endpoint)
@@ -205,9 +291,7 @@ class GitHubClient:
         self,
         limit: int = 10,
     ) -> dict[str, Any]:
-        """Retrieve repository workflows."""
-
-        if not 1 <= limit <= 100:
+        if type(limit) is not int or not 1 <= limit <= 100:
             raise InputValidationError("Limit must be between 1 and 100.")
 
         endpoint = f"/repos/{self.config.owner}/{self.config.repo}/actions/workflows"
@@ -222,9 +306,7 @@ class GitHubClient:
         limit: int = 10,
         branch: str | None = None,
     ) -> dict[str, Any]:
-        """Retrieve recent workflow runs."""
-
-        if not 1 <= limit <= 100:
+        if type(limit) is not int or not 1 <= limit <= 100:
             raise InputValidationError("Limit must be between 1 and 100.")
 
         endpoint = f"/repos/{self.config.owner}/{self.config.repo}/actions/runs"
@@ -245,9 +327,7 @@ class GitHubClient:
         self,
         run_id: int,
     ) -> dict[str, Any]:
-        """Retrieve a specific workflow run."""
-
-        if run_id <= 0:
+        if type(run_id) is not int or run_id <= 0:
             raise InputValidationError("Run ID must be greater than zero.")
 
         endpoint = (
@@ -260,34 +340,35 @@ class GitHubClient:
         self,
         run_id: int,
         limit: int = 100,
+        *,
+        max_pages: int = 10,
     ) -> dict[str, Any]:
-        """Retrieve jobs belonging to a workflow run."""
+        """Retrieve workflow jobs using bounded pagination."""
 
-        if run_id <= 0:
+        if type(run_id) is not int or run_id <= 0:
             raise InputValidationError("Run ID must be greater than zero.")
 
-        if not 1 <= limit <= 100:
-            raise InputValidationError("Limit must be between 1 and 100.")
+        pagination = PaginationConfig(
+            page_size=limit,
+            max_pages=max_pages,
+        )
 
         endpoint = (
             f"/repos/{self.config.owner}/{self.config.repo}/actions/runs/{run_id}/jobs"
         )
 
-        return self._get(
-            endpoint,
-            params={
-                "per_page": limit,
-                "filter": "latest",
-            },
+        return self._paginate(
+            endpoint=endpoint,
+            collection_key="jobs",
+            pagination=pagination,
+            params={"filter": "latest"},
         )
 
     def get_workflow_job(
         self,
         job_id: int,
     ) -> dict[str, Any]:
-        """Retrieve details of a specific workflow job."""
-
-        if job_id <= 0:
+        if type(job_id) is not int or job_id <= 0:
             raise InputValidationError("Job ID must be greater than zero.")
 
         endpoint = (
@@ -297,8 +378,6 @@ class GitHubClient:
         return self._get(endpoint)
 
     def close(self) -> None:
-        """Close the HTTP client."""
-
         self.client.close()
 
     def __enter__(self) -> Self:
