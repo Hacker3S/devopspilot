@@ -7,13 +7,12 @@ from devopspilot.exceptions import (
     DevOpsPilotError,
     InputValidationError,
 )
+from devopspilot.security import protect_external_data
 
 
 def build_error_response(
     error: Exception,
 ) -> dict[str, Any]:
-    """Convert exceptions into safe, structured errors."""
-
     if isinstance(error, DevOpsPilotError):
         return error.to_dict()
 
@@ -26,8 +25,6 @@ def build_error_response(
 def build_mcp_error(
     error: Exception,
 ) -> CallToolResult:
-    """Create a protocol-level MCP tool error."""
-
     response = build_error_response(error)
 
     return CallToolResult(
@@ -45,15 +42,15 @@ def build_mcp_error(
 def build_mcp_success(
     data: dict[str, Any],
 ) -> CallToolResult:
-    """Create a successful MCP tool response."""
+    response = protect_external_data(data)
 
     return CallToolResult(
         content=[
             TextContent(
                 type="text",
-                text=json.dumps(data),
+                text=json.dumps(response),
             )
         ],
-        structured_content=data,
+        structured_content=response,
         is_error=False,
     )
