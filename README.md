@@ -170,3 +170,61 @@ Check formatting:
 Infrastructure data is currently simulated or static.
 Live GitHub and Docker integrations are planned
 for subsequent development phases.
+
+## GitHub Actions Integration
+
+DevOpsPilot integrates with the GitHub REST API to retrieve and analyze real CI/CD pipeline execution data.
+
+### GitHub MCP Tools
+
+| Tool | Description |
+|---|---|
+| `get_github_repository` | Retrieve repository metadata |
+| `list_github_workflows` | List repository workflows |
+| `list_github_workflow_runs` | Retrieve recent workflow executions |
+| `get_github_workflow_run` | Inspect a specific workflow run |
+| `analyze_github_pipeline` | Analyze workflow jobs, failed steps and pipeline readiness |
+
+### Security Features
+
+- Read-only GitHub authentication using fine-grained personal access tokens.
+- Environment-based credential management.
+- Strict API endpoint validation.
+- HTTPS verification and redirect protection.
+- Structured MCP error responses.
+- Primary and secondary rate-limit detection.
+- Retry guidance and per-client cooldown protection.
+- Bounded pagination with duplicate detection.
+- Conservative pipeline readiness evaluation for incomplete data.
+- Explicit untrusted-data labeling for external GitHub responses.
+
+### Configuration
+
+Copy `.env.example` to `.env` and configure:
+
+```env
+GITHUB_TOKEN=
+GITHUB_OWNER=
+GITHUB_REPO=
+```
+
+Never commit credentials or environment files containing secrets.
+
+### Testing
+
+```bash
+uv run ruff check .
+uv run pytest -v
+uv run pytest --cov=devopspilot --cov-report=term-missing
+```
+
+### Current Limitations
+
+- GitHub integration is read-only.
+- Pipeline readiness currently evaluates GitHub workflow evidence only.
+- Pagination is bounded to 10 pages and 1,000 jobs.
+- Pagination does not guarantee an atomic snapshot.
+- Rate-limit cooldown is maintained per client instance.
+- External data labeling mitigates but does not eliminate prompt injection risk.
+
+Docker monitoring and comprehensive deployment readiness evaluation are planned for subsequent development phases.
