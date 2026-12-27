@@ -40,3 +40,20 @@ def build_mcp_error(
         structured_content=response,
         is_error=True,
     )
+
+
+def build_mcp_success(
+    data: dict[str, Any],
+) -> CallToolResult:
+    """Create a successful MCP tool response."""
+
+    return CallToolResult(
+        content=[
+            TextContent(
+                type="text",
+                text=json.dumps(data),
+            )
+        ],
+        structured_content=data,
+        is_error=False,
+    )
