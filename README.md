@@ -20,11 +20,11 @@ Under active development - v0.1.0
 ## Technology Stack
 
 - Python 3.12
-- MCP Python SDK
+- MCP Python SDK (`>=2.3.0`)
 - uv
-- Docker (planned)
-- GitHub Actions (planned)
-- Pytest
+- Docker Python SDK (`>=7.2.0`) & Docker Desktop
+- GitHub Actions REST API
+- Pytest & pytest-cov
 - Ruff
 
 ## Implemented Features
@@ -75,7 +75,7 @@ hands-on engineering.
 
 ## Current Development Status
 
-Phase 1: MCP Foundations - Completed
+Phase 4: Docker Monitoring Integration - Completed (18 MCP capabilities: 12 tools, 3 resources, 3 prompts)
 
 ## Implemented MCP Capabilities
 
@@ -83,8 +83,18 @@ Phase 1: MCP Foundations - Completed
 
 | Tool | Description |
 |---|---|
-| get_project_status | Returns project metadata and demo status |
-| evaluate_pipeline_status | Evaluates pipeline job counts and readiness |
+| `get_project_status` | Returns project metadata and demo status |
+| `evaluate_pipeline_status` | Evaluates pipeline job counts and readiness |
+| `get_github_repository` | Retrieve repository metadata |
+| `list_github_workflows` | List repository workflows |
+| `list_github_workflow_runs` | Retrieve recent workflow executions |
+| `get_github_workflow_run` | Inspect a specific workflow run |
+| `analyze_github_pipeline` | Analyze workflow jobs, failed steps and pipeline readiness |
+| `get_docker_status` | Retrieve local Docker Engine availability, versions and capacity |
+| `list_docker_containers` | List local Docker containers with bounded limits and truncation metadata |
+| `inspect_docker_container` | Inspect allowlisted container runtime state and health classification |
+| `get_docker_container_stats` | Retrieve non-streaming CPU and memory stats for a running container |
+| `analyze_docker_health` | Evaluate fleet-wide container health conservatively |
 
 ### Resources
 
@@ -122,8 +132,9 @@ Phase 1: MCP Foundations - Completed
 
 ## Testing and Code Quality
 
-The project includes 28 automated unit tests covering
-tools, resources, prompts and input validation.
+The project includes 75 automated unit and integration tests covering
+core tools, resources, prompts, GitHub integration, Docker integration,
+input validation, and security metadata.
 
 Run tests:
 
@@ -131,7 +142,7 @@ Run tests:
 
 Run code coverage:
 
-    uv run pytest --cov=devopspilot --cov-report=term-missing
+    uv run pytest --cov=devopspilot --cov-report=term-missing --cov-report=html
 
 Run linting:
 
@@ -157,8 +168,8 @@ Check formatting:
 - [x] MCP prompts
 - [x] Modular architecture
 - [x] Automated unit testing
-- [ ] GitHub Actions API integration
-- [ ] Docker monitoring integration
+- [x] GitHub Actions API integration
+- [x] Docker monitoring integration
 - [ ] Deployment Readiness Gate
 - [ ] DevOps Incident Detective
 - [ ] Automated CI/CD pipeline
@@ -227,4 +238,55 @@ uv run pytest --cov=devopspilot --cov-report=term-missing
 - Rate-limit cooldown is maintained per client instance.
 - External data labeling mitigates but does not eliminate prompt injection risk.
 
-Docker monitoring and comprehensive deployment readiness evaluation are planned for subsequent development phases.
+Docker monitoring is integrated for local Docker Desktop environments; comprehensive deployment readiness gating is planned for Day 5.
+
+## Docker Monitoring Integration
+
+DevOpsPilot integrates with the local Docker Engine via the official Docker Python SDK (`docker`) to provide read-only container diagnostics and fleet-wide health monitoring.
+
+### Architecture
+
+- `src/devopspilot/clients/docker_client.py`: Reusable `DockerClient` with dependency injection, context-manager lifecycle, finite timeouts, local-only endpoint enforcement, strict identifier/limit validation, truncation detection, and structured exception mapping.
+- `src/devopspilot/services/docker_service.py`: Pure summarization, CPU/memory calculation, and conservative health-classification logic.
+- `src/devopspilot/tools/docker_tools.py`: Five read-only MCP tools registered in `server.py` with `ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)`.
+
+### Docker MCP Tools
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `get_docker_status` | None | Check local Docker Engine availability, versions, OS/arch, container counts, images, CPU, and memory |
+| `list_docker_containers` | `include_stopped: bool = True`, `limit: int = 20` | Bounded container listing (max 100) with explicit `truncated` and `data_complete` flags |
+| `inspect_docker_container` | `container: str` | Allowlisted runtime state, restart count, health status, and timestamps |
+| `get_docker_container_stats` | `container: str` | Single non-streaming CPU and memory usage snapshot for a running container |
+| `analyze_docker_health` | `include_stopped: bool = True`, `limit: int = 50` | Conservative fleet-wide health classification (`all_containers_healthy` is `False` on empty/incomplete/truncated results) |
+
+### Docker Desktop Requirements
+
+- Docker Desktop (or a local Docker Engine accessible via `npipe://` on Windows or `unix://` on Linux/macOS) must be running.
+- Remote `DOCKER_HOST` endpoints (such as `tcp://`, `http://`, `https://`, `ssh://`) are explicitly rejected.
+
+### Health Classification Rules
+
+- `HEALTHY`: Running, configured health check is `healthy`, and no contradictory runtime failures exist.
+- `UNHEALTHY`: Stopped/exited/created, `paused`, `restarting`, `dead`, `OOMKilled`, or failing health check (`unhealthy`).
+- `STARTING`: Running with a health check still in `starting` state.
+- `UNKNOWN`: Missing health-check evidence or insufficient runtime information.
+
+### CPU and Memory Monitoring
+
+- **CPU Percentage**: Calculated from `(cpu_delta / system_delta) * online_cpus * 100.0` (falling back to `len(percpu_usage)` if `online_cpus` is absent). Returns `null` if deltas are zero/negative or metrics are missing.
+- **Memory Working Usage**: Subtracts Linux cgroup `inactive_file` (or `total_inactive_file`) cache from `memory_stats.usage` when available, and computes `memory_percentage` against `memory_stats.limit`. Returns `null` rather than inventing values when metrics are unavailable.
+
+### Security Decisions
+
+- **Explicit Allowlist**: Never returns container environment variables, credentials, raw inspection payloads, host mount paths, arbitrary labels, command arguments, raw health-check output, or raw container logs.
+- **Untrusted Data Labeling**: All Docker tool responses are wrapped with `_security.source = "docker_engine"`, `trusted = False`, and `execution_authorized = False`. Security labeling mitigates but does not guarantee prompt injection prevention.
+- **Privileged Daemon Access**: Access to the Docker daemon socket/pipe is inherently privileged even though DevOpsPilot exposes only read-only MCP methods; a read-only socket mount does not provide daemon-level authorization.
+- **No Raw Exception Leakage**: Internal errors map to structured `DockerError` subclasses without exposing raw exception strings.
+
+### Current Limitations
+
+- Fleet-wide `analyze_docker_health` does not replace deployment-specific readiness gating (planned for Day 5).
+- Windows containers or first-read stats snapshots may omit `system_cpu_usage` or `inactive_file` cache metrics, yielding `null` for affected fields.
+- Container listing is bounded to 100 containers per call.
+- No mutating Docker operations (create, start, stop, restart, remove, exec) are exposed.

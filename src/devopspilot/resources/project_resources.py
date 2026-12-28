@@ -16,7 +16,7 @@ def get_project_info() -> str:
             "Pytest",
             "Ruff",
         ],
-        "development_stage": "MCP Foundations",
+        "development_stage": "GitHub Actions & Docker Monitoring Integration",
     }
 
     return json.dumps(project_info, indent=4)
@@ -56,11 +56,11 @@ def get_diagnostic_runbook() -> str:
 5. Recommend corrective actions.
 
 ## Docker Container Failure
-1. Check container status.
-2. Inspect container health.
-3. Retrieve recent container logs.
-4. Verify application configuration.
-5. Recommend safe recovery steps.
+1. Verify local Docker Engine availability with `get_docker_status`.
+2. List containers and identify targets with `list_docker_containers` or `analyze_docker_health`.
+3. Inspect container runtime state and health classification with `inspect_docker_container`.
+4. Check CPU and memory resource usage for running containers with `get_docker_container_stats`.
+5. Recommend safe, human-approved recovery steps based on collected evidence.
 
 ## Application Health Failure
 1. Check the application health endpoint.
