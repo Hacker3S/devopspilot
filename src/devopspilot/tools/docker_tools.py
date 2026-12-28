@@ -105,6 +105,7 @@ def analyze_docker_health(
 
             for item in listing.get("containers", []):
                 if not isinstance(item, dict):
+                    data_complete = False
                     continue
 
                 if isinstance(item.get("State"), dict):

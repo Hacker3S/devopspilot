@@ -85,7 +85,13 @@ def main() -> None:
     for name, status, headers, message, expected_type in test_cases:
         calls = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(
+            request: httpx.Request,
+            calls: list[httpx.Request] = calls,
+            status: int = status,
+            headers: dict[str, str] = headers,
+            message: str = message,
+        ) -> httpx.Response:
             calls.append(request)
 
             return httpx.Response(

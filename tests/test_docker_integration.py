@@ -359,6 +359,16 @@ def test_empty_and_incomplete_collections_never_all_healthy():
     )
     assert truncated_health["all_containers_healthy"] is False
 
+    malformed_health = summarize_docker_health(
+        {
+            "containers": [_make_container_attrs(health_status="healthy"), "bad-entry"],
+            "truncated": False,
+            "data_complete": True,
+        }
+    )
+    assert malformed_health["data_complete"] is False
+    assert malformed_health["all_containers_healthy"] is False
+
     complete_healthy = summarize_docker_health(
         {
             "containers": [_make_container_attrs(health_status="healthy")],

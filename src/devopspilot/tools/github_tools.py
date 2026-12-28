@@ -42,7 +42,7 @@ def get_github_repository() -> CallToolResult:
             }
         )
 
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         return build_mcp_error(error)
 
 
@@ -59,7 +59,7 @@ def list_github_workflows(
 
         return build_mcp_success(summarize_workflows(response))
 
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         return build_mcp_error(error)
 
 
@@ -80,7 +80,7 @@ def list_github_workflow_runs(
 
         return build_mcp_success(summarize_workflow_runs(response))
 
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         return build_mcp_error(error)
 
 
@@ -97,7 +97,7 @@ def get_github_workflow_run(
 
         return build_mcp_success(summarize_workflow_run(response))
 
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         return build_mcp_error(error)
 
 
@@ -145,5 +145,5 @@ def analyze_github_pipeline(
             }
         )
 
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         return build_mcp_error(error)
