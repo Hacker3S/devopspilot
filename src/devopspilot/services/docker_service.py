@@ -220,16 +220,22 @@ def summarize_containers(listing: dict[str, Any]) -> dict[str, Any]:
     """Summarize a bounded container listing with completeness metadata."""
 
     raw_containers = listing.get("containers", [])
-    containers = [
-        summarize_container(item) for item in raw_containers if isinstance(item, dict)
-    ]
+    has_valid_list = isinstance(raw_containers, list) and all(
+        isinstance(item, dict) for item in raw_containers
+    )
+    containers = (
+        [summarize_container(item) for item in raw_containers if isinstance(item, dict)]
+        if isinstance(raw_containers, list)
+        else []
+    )
+    data_complete = bool(listing.get("data_complete", False)) and has_valid_list
 
     return {
         "returned_count": len(containers),
         "limit": listing.get("limit"),
         "include_stopped": listing.get("include_stopped"),
         "truncated": bool(listing.get("truncated", False)),
-        "data_complete": bool(listing.get("data_complete", False)),
+        "data_complete": data_complete,
         "containers": containers,
     }
 
