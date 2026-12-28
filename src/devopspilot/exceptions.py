@@ -99,3 +99,46 @@ class GitHubConnectionError(GitHubAPIError):
     code = "CONNECTION_ERROR"
     retryable = True
     public_message = "Unable to connect to GitHub."
+
+
+class DockerError(DevOpsPilotError):
+    """Base exception for Docker Engine failures."""
+
+    code = "DOCKER_ERROR"
+    public_message = "An unexpected Docker Engine error occurred."
+
+
+class DockerConnectionError(DockerError):
+    """Docker Engine connection failure."""
+
+    code = "DOCKER_CONNECTION_ERROR"
+    retryable = True
+    public_message = "Unable to connect to the local Docker Engine."
+
+
+class DockerPermissionError(DockerError):
+    """Insufficient permissions for Docker Engine access."""
+
+    code = "DOCKER_PERMISSION_ERROR"
+    public_message = "Permission denied when accessing Docker Engine."
+
+
+class DockerContainerNotFoundError(DockerError):
+    """Requested Docker container was not found."""
+
+    code = "DOCKER_CONTAINER_NOT_FOUND"
+    public_message = "Docker container not found."
+
+
+class DockerInvalidStateError(DockerError):
+    """Docker container is in an invalid state for the requested operation."""
+
+    code = "DOCKER_INVALID_STATE"
+    public_message = "Docker container is not in a valid state for this operation."
+
+
+class DockerEndpointError(DockerError):
+    """Unsupported or remote Docker endpoint rejected."""
+
+    code = "DOCKER_ENDPOINT_ERROR"
+    public_message = "Remote or unsupported Docker endpoints are not allowed."

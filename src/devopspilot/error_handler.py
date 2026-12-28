@@ -41,8 +41,10 @@ def build_mcp_error(
 
 def build_mcp_success(
     data: dict[str, Any],
+    *,
+    source: str = "github_api",
 ) -> CallToolResult:
-    response = protect_external_data(data)
+    response = protect_external_data(data, source=source)
 
     return CallToolResult(
         content=[
