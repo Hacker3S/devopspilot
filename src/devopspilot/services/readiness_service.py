@@ -632,10 +632,20 @@ def _verify_container_port_binding(
             if not isinstance(binding, dict):
                 continue
             host_port = binding.get("HostPort")
-            if isinstance(host_port, str) and host_port:
-                published_ports.append(host_port)
-                if host_port == str(target_port):
-                    return True, None
+            host_ip = binding.get("HostIp", "")
+            if not isinstance(host_port, str) or not host_port.isdigit():
+                continue
+            if not isinstance(host_ip, str):
+                continue
+            published_ports.append(host_port)
+            if host_ip in {
+                "",
+                "127.0.0.1",
+                "::1",
+                "0.0.0.0",
+                "::",
+            } and host_port == str(target_port):
+                return True, None
 
     if not published_ports:
         return None, None
