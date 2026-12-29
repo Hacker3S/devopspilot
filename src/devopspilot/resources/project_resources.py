@@ -13,10 +13,11 @@ def get_project_info() -> str:
             "MCP",
             "Docker",
             "GitHub Actions",
+            "httpx",
             "Pytest",
             "Ruff",
         ],
-        "development_stage": "GitHub Actions & Docker Monitoring Integration",
+        "development_stage": "Deployment Readiness Gate Integration",
     }
 
     return json.dumps(project_info, indent=4)
@@ -63,11 +64,17 @@ def get_diagnostic_runbook() -> str:
 5. Recommend safe, human-approved recovery steps based on collected evidence.
 
 ## Application Health Failure
-1. Check the application health endpoint.
-2. Verify the HTTP response status.
+1. Check the allowlisted application health target with `check_application_health`.
+2. Verify the HTTP response status and latency.
 3. Inspect application logs.
 4. Check recent deployment changes.
 5. Generate an incident report.
+
+## Deployment Readiness Gate
+1. Review target policy with `get_deployment_requirements`.
+2. Run `evaluate_deployment_readiness` to collect GitHub, Docker, and HTTP evidence.
+3. Never override a `BLOCKED` or `UNKNOWN` decision; resolve failures or gather fresh evidence first.
+4. Remember this is an advisory running-candidate promotion gate and never triggers deployment.
 
 ## Security Rules
 - Never expose credentials.

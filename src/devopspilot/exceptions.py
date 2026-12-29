@@ -142,3 +142,24 @@ class DockerEndpointError(DockerError):
 
     code = "DOCKER_ENDPOINT_ERROR"
     public_message = "Remote or unsupported Docker endpoints are not allowed."
+
+
+class HealthCheckError(DevOpsPilotError):
+    """Base exception for application HTTP health check failures."""
+
+    code = "HEALTH_CHECK_ERROR"
+    public_message = "Application health check failed."
+
+
+class HealthCheckTargetError(HealthCheckError, ValueError):
+    """Invalid or unauthorized HTTP health check target."""
+
+    code = "HEALTH_CHECK_TARGET_ERROR"
+    public_message = "Health check target is missing, invalid, or not allowlisted."
+
+
+class ReadinessTargetError(DevOpsPilotError, ValueError):
+    """Invalid or unknown deployment readiness target."""
+
+    code = "READINESS_TARGET_ERROR"
+    public_message = "Deployment readiness target is missing or invalid."

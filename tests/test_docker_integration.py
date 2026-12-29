@@ -566,7 +566,7 @@ def test_mcp_server_capabilities_registered():
     resources = mcp._resource_manager.list_resources()
     prompts = mcp._prompt_manager.list_prompts()
 
-    assert len(tools) == 12
+    assert len(tools) == 15
     assert len(resources) == 3
     assert len(prompts) == 3
 
@@ -577,4 +577,7 @@ def test_mcp_server_capabilities_registered():
         "inspect_docker_container",
         "get_docker_container_stats",
         "analyze_docker_health",
+        "check_application_health",
+        "evaluate_deployment_readiness",
+        "get_deployment_requirements",
     }.issubset(tool_names)
