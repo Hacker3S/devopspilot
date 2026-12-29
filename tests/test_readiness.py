@@ -552,6 +552,20 @@ def test_container_port_binding_verification():
     assert check_bad.status == CheckStatus.FAIL
     assert check_bad.evidence["containers"][0]["port_binding_verified"] is False
 
+    # Non-loopback HostIp on same port must not verify loopback health endpoint
+    container.attrs["NetworkSettings"]["Ports"] = {
+        "80/tcp": [{"HostIp": "10.0.0.5", "HostPort": "18080"}]
+    }
+    check_non_loopback, _ = collect_docker_container_evidence(
+        _sample_target(required_containers=("devopspilot-day5-http",)),
+        client=docker_client,
+        health_target=ok_health,
+    )
+    assert check_non_loopback.status == CheckStatus.FAIL
+    assert (
+        check_non_loopback.evidence["containers"][0]["port_binding_verified"] is False
+    )
+
 
 def test_explicit_run_id_cannot_bypass_policy():
     now = datetime(2026, 12, 29, 12, 0, 0, tzinfo=UTC)
