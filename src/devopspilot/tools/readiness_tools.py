@@ -45,6 +45,7 @@ def evaluate_deployment_readiness(
         )
         docker_check, artifact_identity = collect_docker_container_evidence(
             deployment_target,
+            health_target=health_target,
         )
         http_check = collect_http_health_evidence(health_target)
 

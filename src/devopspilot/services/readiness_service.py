@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from devopspilot.clients.docker_client import DockerClient
 from devopspilot.clients.github_client import GitHubClient
@@ -455,41 +456,194 @@ def _evaluate_container_artifact(
     target: DeploymentTargetConfig,
     summary: dict[str, Any],
     image_id: str | None,
-) -> tuple[ArtifactVerificationStatus, str | None]:
+) -> tuple[ArtifactVerificationStatus, str | None, dict[str, Any]]:
+    """Distinguish immutable digest, local image ID, and mutable tag matching."""
+
     if target.expected_image is None:
         if target.require_artifact_identity:
             return (
                 ArtifactVerificationStatus.UNVERIFIED,
                 "Artifact identity is required by policy, but no expected image/digest is configured.",
+                {
+                    "verification_mode": "none",
+                    "immutable_digest_verified": False,
+                    "image_id_matched": None,
+                    "tag_matched": None,
+                },
             )
-        return (ArtifactVerificationStatus.NOT_REQUIRED, None)
+        return (
+            ArtifactVerificationStatus.NOT_REQUIRED,
+            None,
+            {
+                "verification_mode": "none",
+                "immutable_digest_verified": False,
+                "image_id_matched": None,
+                "tag_matched": None,
+            },
+        )
 
     expected = target.expected_image
+    actual_image = summary.get("image")
+
+    # 1. Immutable digest reference (e.g. nginx@sha256:...)
+    if "@sha256:" in expected:
+        if not isinstance(actual_image, str) or not actual_image:
+            return (
+                ArtifactVerificationStatus.UNVERIFIED,
+                "Container image reference is unavailable to verify immutable digest.",
+                {
+                    "verification_mode": "immutable_digest",
+                    "immutable_digest_verified": False,
+                    "image_id_matched": None,
+                    "tag_matched": None,
+                },
+            )
+        if actual_image != expected:
+            return (
+                ArtifactVerificationStatus.MISMATCH,
+                f"Container image '{actual_image}' does not match expected immutable digest '{expected}'.",
+                {
+                    "verification_mode": "immutable_digest",
+                    "immutable_digest_verified": False,
+                    "image_id_matched": None,
+                    "tag_matched": None,
+                },
+            )
+        return (
+            ArtifactVerificationStatus.VERIFIED,
+            None,
+            {
+                "verification_mode": "immutable_digest",
+                "immutable_digest_verified": True,
+                "image_id_matched": None,
+                "tag_matched": None,
+            },
+        )
+
+    # 2. Local Docker image ID (sha256:...)
     if expected.startswith("sha256:"):
         if not image_id:
             return (
                 ArtifactVerificationStatus.UNVERIFIED,
-                "Container image digest is unavailable to verify expected artifact identity.",
+                "Container local image ID is unavailable to verify expected artifact identity.",
+                {
+                    "verification_mode": "local_image_id",
+                    "immutable_digest_verified": False,
+                    "image_id_matched": None,
+                    "tag_matched": None,
+                },
             )
         if image_id != expected:
             return (
                 ArtifactVerificationStatus.MISMATCH,
-                f"Container image digest '{image_id}' does not match expected '{expected}'.",
+                f"Container local image ID '{image_id}' does not match expected '{expected}'.",
+                {
+                    "verification_mode": "local_image_id",
+                    "immutable_digest_verified": False,
+                    "image_id_matched": False,
+                    "tag_matched": None,
+                },
             )
-        return (ArtifactVerificationStatus.VERIFIED, None)
+        return (
+            ArtifactVerificationStatus.VERIFIED,
+            None,
+            {
+                "verification_mode": "local_image_id",
+                "immutable_digest_verified": False,
+                "image_id_matched": True,
+                "tag_matched": None,
+            },
+        )
 
-    actual_image = summary.get("image")
+    # 3. Mutable tag (e.g. nginx:alpine) - never treated as immutable verification
     if not isinstance(actual_image, str) or not actual_image:
         return (
             ArtifactVerificationStatus.UNVERIFIED,
-            "Container image tag is unavailable to verify expected artifact identity.",
+            "Container image tag is unavailable.",
+            {
+                "verification_mode": "mutable_tag",
+                "immutable_digest_verified": False,
+                "image_id_matched": None,
+                "tag_matched": None,
+            },
         )
     if actual_image != expected:
         return (
             ArtifactVerificationStatus.MISMATCH,
-            f"Container image '{actual_image}' does not match expected '{expected}'.",
+            f"Container image tag '{actual_image}' does not match expected '{expected}'.",
+            {
+                "verification_mode": "mutable_tag",
+                "immutable_digest_verified": False,
+                "image_id_matched": None,
+                "tag_matched": False,
+            },
         )
-    return (ArtifactVerificationStatus.VERIFIED, None)
+    if target.require_artifact_identity:
+        return (
+            ArtifactVerificationStatus.UNVERIFIED,
+            (
+                f"Container image tag '{actual_image}' matched, but mutable tags do not "
+                "provide immutable artifact verification."
+            ),
+            {
+                "verification_mode": "mutable_tag",
+                "immutable_digest_verified": False,
+                "image_id_matched": None,
+                "tag_matched": True,
+            },
+        )
+    return (
+        ArtifactVerificationStatus.NOT_REQUIRED,
+        None,
+        {
+            "verification_mode": "mutable_tag",
+            "immutable_digest_verified": False,
+            "image_id_matched": None,
+            "tag_matched": True,
+        },
+    )
+
+
+def _verify_container_port_binding(
+    attrs: dict[str, Any],
+    health_target: HealthTargetConfig | None,
+) -> tuple[bool | None, str | None]:
+    """Verify whether a container's published host port matches the health target port."""
+
+    if health_target is None:
+        return None, None
+
+    parsed = urlsplit(health_target.url)
+    target_port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+
+    network_settings = attrs.get("NetworkSettings")
+    if not isinstance(network_settings, dict):
+        return None, None
+
+    ports = network_settings.get("Ports")
+    if not isinstance(ports, dict) or not ports:
+        return None, None
+
+    published_ports: list[str] = []
+    for bindings in ports.values():
+        if not isinstance(bindings, list):
+            continue
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                continue
+            host_port = binding.get("HostPort")
+            if isinstance(host_port, str) and host_port:
+                published_ports.append(host_port)
+                if host_port == str(target_port):
+                    return True, None
+
+    if not published_ports:
+        return None, None
+
+    return (
+        False,
+        f"Container published host ports {published_ports} do not match configured health target port {target_port}.",
+    )
 
 
 def collect_docker_container_evidence(
@@ -497,6 +651,7 @@ def collect_docker_container_evidence(
     *,
     now: datetime | None = None,
     client: DockerClient | None = None,
+    health_target: HealthTargetConfig | None = None,
 ) -> tuple[CheckResult, dict[str, Any]]:
     """Collect Docker health and artifact identity evidence for required target containers only."""
 
@@ -526,6 +681,7 @@ def collect_docker_container_evidence(
     container_results: list[dict[str, Any]] = []
     container_statuses: list[CheckStatus] = []
     artifact_statuses: list[ArtifactVerificationStatus] = []
+    artifact_details: list[dict[str, Any]] = []
     latest_timestamp: str | None = None
 
     try:
@@ -614,14 +770,25 @@ def collect_docker_container_evidence(
                     "health_reason", "Container health is inconclusive."
                 )
 
-            art_status, art_reason = _evaluate_container_artifact(
+            art_status, art_reason, art_meta = _evaluate_container_artifact(
                 target, summary, image_id
             )
             artifact_statuses.append(art_status)
+            artifact_details.append(art_meta)
+
+            port_matched, port_reason = _verify_container_port_binding(
+                attrs, health_target
+            )
 
             if art_status == ArtifactVerificationStatus.MISMATCH:
                 c_status = CheckStatus.FAIL
                 c_reason = art_reason or "Container artifact identity mismatch."
+            elif port_matched is False and c_status == CheckStatus.PASS:
+                c_status = CheckStatus.FAIL
+                c_reason = (
+                    port_reason
+                    or "Target container published ports do not match health target port."
+                )
             elif (
                 art_status == ArtifactVerificationStatus.UNVERIFIED
                 and c_status == CheckStatus.PASS
@@ -642,6 +809,8 @@ def collect_docker_container_evidence(
                     "health_classification": classification,
                     "started_at": started_at,
                     "artifact_status": art_status.value,
+                    "artifact_verification": art_meta,
+                    "port_binding_verified": port_matched,
                     "status": c_status.value,
                     "reason": c_reason,
                 }
@@ -681,15 +850,25 @@ def collect_docker_container_evidence(
     else:
         overall_artifact = ArtifactVerificationStatus.NOT_REQUIRED
 
+    first_detail = artifact_details[0] if artifact_details else {}
     artifact_identity = {
         "status": overall_artifact.value,
         "expected_image": target.expected_image,
         "require_artifact_identity": target.require_artifact_identity,
+        "verification_mode": first_detail.get("verification_mode", "none"),
+        "immutable_digest_verified": (
+            all(d.get("immutable_digest_verified") is True for d in artifact_details)
+            if artifact_details
+            else False
+        ),
+        "image_id_matched": first_detail.get("image_id_matched"),
+        "tag_matched": first_detail.get("tag_matched"),
         "pipeline_proves_running_container": False,
         "note": (
             "A successful GitHub pipeline does not prove the running container "
-            "contains the same build unless verified via matching image digest "
-            "or artifact identity."
+            "contains the same build. Mutable tags do not establish immutable "
+            "artifact identity; only an immutable @sha256: digest or verified "
+            "local image ID identifies container contents."
         ),
     }
 

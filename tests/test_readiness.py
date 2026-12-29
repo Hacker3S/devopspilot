@@ -469,3 +469,134 @@ def test_prompt_and_server_capability_counts():
     assert by_name["check_application_health"].annotations.open_world_hint is False
     assert by_name["evaluate_deployment_readiness"].annotations.open_world_hint is True
     assert by_name["get_deployment_requirements"].annotations.idempotent_hint is True
+
+
+def test_artifact_identity_modes_distinguished():
+    sdk = MagicMock()
+    container = MagicMock()
+    container.attrs = {
+        "Id": "1234567890abcdef",
+        "Name": "/devopspilot-healthy",
+        "Image": "sha256:localid111",
+        "Config": {"Image": "nginx:alpine"},
+        "State": {
+            "Status": "running",
+            "Running": True,
+            "Health": {"Status": "healthy"},
+        },
+    }
+    sdk.containers.get.return_value = container
+    docker_client = DockerClient(client=sdk)
+
+    # Mutable tag with require_artifact_identity=True -> UNVERIFIED (UNKNOWN)
+    check_tag_req, art_tag_req = collect_docker_container_evidence(
+        _sample_target(expected_image="nginx:alpine", require_artifact_identity=True),
+        client=docker_client,
+    )
+    assert check_tag_req.status == CheckStatus.UNKNOWN
+    assert art_tag_req["status"] == ArtifactVerificationStatus.UNVERIFIED.value
+    assert art_tag_req["verification_mode"] == "mutable_tag"
+    assert art_tag_req["immutable_digest_verified"] is False
+    assert art_tag_req["tag_matched"] is True
+
+    # Immutable @sha256: digest match -> VERIFIED (PASS)
+    container.attrs["Config"]["Image"] = "nginx@sha256:deadbeef"
+    check_dig, art_dig = collect_docker_container_evidence(
+        _sample_target(
+            expected_image="nginx@sha256:deadbeef", require_artifact_identity=True
+        ),
+        client=docker_client,
+    )
+    assert check_dig.status == CheckStatus.PASS
+    assert art_dig["status"] == ArtifactVerificationStatus.VERIFIED.value
+    assert art_dig["verification_mode"] == "immutable_digest"
+    assert art_dig["immutable_digest_verified"] is True
+
+
+def test_container_port_binding_verification():
+    sdk = MagicMock()
+    container = MagicMock()
+    container.attrs = {
+        "Id": "1234567890abcdef",
+        "Name": "/devopspilot-day5-http",
+        "Image": "sha256:localid111",
+        "Config": {"Image": "nginx:alpine"},
+        "State": {
+            "Status": "running",
+            "Running": True,
+            "Health": {"Status": "healthy"},
+        },
+        "NetworkSettings": {
+            "Ports": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}]}
+        },
+    }
+    sdk.containers.get.return_value = container
+    docker_client = DockerClient(client=sdk)
+
+    ok_health = HealthTargetConfig(name="ok", url="http://127.0.0.1:18080/")
+    bad_health = HealthTargetConfig(name="bad", url="http://127.0.0.1:18081/")
+
+    check_ok, _ = collect_docker_container_evidence(
+        _sample_target(required_containers=("devopspilot-day5-http",)),
+        client=docker_client,
+        health_target=ok_health,
+    )
+    assert check_ok.status == CheckStatus.PASS
+    assert check_ok.evidence["containers"][0]["port_binding_verified"] is True
+
+    check_bad, _ = collect_docker_container_evidence(
+        _sample_target(required_containers=("devopspilot-day5-http",)),
+        client=docker_client,
+        health_target=bad_health,
+    )
+    assert check_bad.status == CheckStatus.FAIL
+    assert check_bad.evidence["containers"][0]["port_binding_verified"] is False
+
+
+def test_explicit_run_id_cannot_bypass_policy():
+    now = datetime(2026, 12, 29, 12, 0, 0, tzinfo=UTC)
+    fresh_ts = (now - timedelta(minutes=5)).isoformat()
+    stale_ts = (now - timedelta(hours=5)).isoformat()
+    cfg = _sample_github_config()
+
+    def make_run_client(run_payload: dict) -> GitHubClient:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/actions/runs/777"):
+                return httpx.Response(200, json=run_payload)
+            return httpx.Response(404, json={"message": "Not Found"})
+
+        return GitHubClient(cfg, transport=httpx.MockTransport(handler))
+
+    # Wrong workflow name on explicit run_id -> FAIL
+    with make_run_client(
+        {
+            "id": 777,
+            "name": "Other Workflow",
+            "status": "completed",
+            "conclusion": "success",
+            "head_branch": "main",
+            "head_sha": "abc1234",
+            "updated_at": fresh_ts,
+        }
+    ) as client:
+        res = collect_github_pipeline_evidence(
+            _sample_target(), run_id=777, now=now, github_config=cfg, client=client
+        )
+    assert res.status == CheckStatus.FAIL
+
+    # Stale timestamp on explicit run_id -> UNKNOWN
+    with make_run_client(
+        {
+            "id": 777,
+            "name": "Demo CI",
+            "status": "completed",
+            "conclusion": "success",
+            "head_branch": "main",
+            "head_sha": "abc1234",
+            "updated_at": stale_ts,
+        }
+    ) as client:
+        res = collect_github_pipeline_evidence(
+            _sample_target(), run_id=777, now=now, github_config=cfg, client=client
+        )
+    assert res.status == CheckStatus.UNKNOWN
