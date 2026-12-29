@@ -27,6 +27,11 @@ from devopspilot.tools.github_tools import (
 )
 from devopspilot.tools.pipeline_tools import evaluate_pipeline_status
 from devopspilot.tools.project_tools import get_project_status
+from devopspilot.tools.readiness_tools import (
+    check_application_health,
+    evaluate_deployment_readiness,
+    get_deployment_requirements,
+)
 
 mcp = MCPServer("DevOpsPilot")
 
@@ -54,6 +59,30 @@ mcp.tool(annotations=DOCKER_READONLY_ANNOTATIONS)(list_docker_containers)
 mcp.tool(annotations=DOCKER_READONLY_ANNOTATIONS)(inspect_docker_container)
 mcp.tool(annotations=DOCKER_READONLY_ANNOTATIONS)(get_docker_container_stats)
 mcp.tool(annotations=DOCKER_READONLY_ANNOTATIONS)(analyze_docker_health)
+
+# Deployment Readiness Gate MCP tools (read-only, advisory)
+HEALTH_CHECK_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=False,
+)
+READINESS_GATE_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+READINESS_CONFIG_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
+)
+
+mcp.tool(annotations=HEALTH_CHECK_ANNOTATIONS)(check_application_health)
+mcp.tool(annotations=READINESS_GATE_ANNOTATIONS)(evaluate_deployment_readiness)
+mcp.tool(annotations=READINESS_CONFIG_ANNOTATIONS)(get_deployment_requirements)
 
 # MCP resources
 mcp.resource("devopspilot://project/info")(get_project_info)

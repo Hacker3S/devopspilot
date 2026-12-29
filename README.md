@@ -75,7 +75,7 @@ hands-on engineering.
 
 ## Current Development Status
 
-Phase 4: Docker Monitoring Integration - Completed (18 MCP capabilities: 12 tools, 3 resources, 3 prompts)
+Phase 5: Deployment Readiness Gate - Completed (21 MCP capabilities: 15 tools, 3 resources, 3 prompts)
 
 ## Implemented MCP Capabilities
 
@@ -95,6 +95,9 @@ Phase 4: Docker Monitoring Integration - Completed (18 MCP capabilities: 12 tool
 | `inspect_docker_container` | Inspect allowlisted container runtime state and health classification |
 | `get_docker_container_stats` | Retrieve non-streaming CPU and memory stats for a running container |
 | `analyze_docker_health` | Evaluate fleet-wide container health conservatively |
+| `check_application_health` | Probe an operator-allowlisted loopback HTTP health target |
+| `evaluate_deployment_readiness` | Evaluate GitHub, Docker, and HTTP health evidence into a deterministic gate decision |
+| `get_deployment_requirements` | Return configured readiness policy and requirements for a named target |
 
 ### Resources
 
@@ -132,9 +135,9 @@ Phase 4: Docker Monitoring Integration - Completed (18 MCP capabilities: 12 tool
 
 ## Testing and Code Quality
 
-The project includes 75 automated unit and integration tests covering
+The project includes 136 automated unit and integration tests covering
 core tools, resources, prompts, GitHub integration, Docker integration,
-input validation, and security metadata.
+HTTP health checking, deployment readiness policy, input validation, and security metadata.
 
 Run tests:
 
@@ -170,7 +173,7 @@ Check formatting:
 - [x] Automated unit testing
 - [x] GitHub Actions API integration
 - [x] Docker monitoring integration
-- [ ] Deployment Readiness Gate
+- [x] Deployment Readiness Gate
 - [ ] DevOps Incident Detective
 - [ ] Automated CI/CD pipeline
 - [ ] Dockerized MCP server
@@ -290,3 +293,86 @@ DevOpsPilot integrates with the local Docker Engine via the official Docker Pyth
 - Windows containers or first-read stats snapshots may omit `system_cpu_usage` or `inactive_file` cache metrics, yielding `null` for affected fields.
 - Container listing is bounded to 100 containers per call.
 - No mutating Docker operations (create, start, stop, restart, remove, exec) are exposed.
+
+## Deployment Readiness Gate
+
+DevOpsPilot implements an evidence-based, advisory **Deployment Readiness Gate** (running-candidate promotion gate) that separates external evidence collection from deterministic policy evaluation.
+
+### Architecture
+
+- `src/devopspilot/models/readiness.py`: Typed enums (`CheckStatus`, `ReadinessDecision`, `ArtifactVerificationStatus`) and frozen dataclasses (`FreshnessPolicy`, `HealthTargetConfig`, `DeploymentTargetConfig`, `HttpHealthCheckResult`, `CheckResult`, `ReadinessEvaluationResult`).
+- `src/devopspilot/clients/health_client.py`: Reusable `HealthClient` using `httpx` with strict SSRF prevention, redirect rejection, `trust_env=False`, TLS verification, finite timeouts, and bodyless streaming.
+- `src/devopspilot/services/readiness_service.py`: Independent collectors (`collect_github_pipeline_evidence`, `collect_docker_container_evidence`, `collect_http_health_evidence`) and pure deterministic policy evaluation (`evaluate_readiness_policy`).
+- `src/devopspilot/tools/readiness_tools.py`: Three read-only MCP tools registered in `server.py`.
+
+### Readiness MCP Tools
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `check_application_health` | `target: str` | Probe an operator-allowlisted named HTTP health target |
+| `evaluate_deployment_readiness` | `target: str`, `run_id: int \| None = None` | Collect GitHub, Docker, and HTTP evidence and evaluate the readiness gate |
+| `get_deployment_requirements` | `target: str` | Return configured target policy and requirements without secrets |
+
+### Decision Truth Table
+
+| GitHub Pipeline | Docker Containers | Application HTTP Health | Gate Decision | `deployment_ready` |
+|---|---|---|---|---|
+| `PASS` | `PASS` | `PASS` | `READY` | `true` |
+| Any `FAIL` | Any | Any | `BLOCKED` | `false` |
+| Any | Any `FAIL` | Any | `BLOCKED` | `false` |
+| Any | Any | Any `FAIL` | `BLOCKED` | `false` |
+| No `FAIL`, >=1 `UNKNOWN` | No `FAIL`, >=1 `UNKNOWN` | No `FAIL`, >=1 `UNKNOWN` | `UNKNOWN` | `false` |
+
+- Definitive `FAIL` always takes precedence over `UNKNOWN`.
+- Empty, stale, or incomplete evidence never produces `READY`.
+- Weighted scores are never used to override mandatory failures.
+
+### Configuration
+
+Configure named targets in `.env` (see `.env.example`):
+
+- `DEVOPSPILOT_READINESS_MAX_AGE_SECONDS` (default: `86400`)
+- `DEVOPSPILOT_HEALTH_TARGETS_JSON` (default: `local-app` -> `http://127.0.0.1:8080/health`)
+- `DEVOPSPILOT_DEPLOYMENT_TARGETS_JSON` (default: `devopspilot-local`)
+
+MCP callers cannot disable mandatory checks or supply arbitrary health URLs.
+
+### Security and SSRF Prevention
+
+- Only `http` and `https` schemes are permitted.
+- Embedded URL credentials, `@` in netloc, and URL fragments are rejected.
+- Only canonical literal loopback IP addresses (`127.0.0.1`, `::1`) are allowlisted by default; hostnames, private/LAN IPs, `0.0.0.0`, and cloud metadata endpoints (`169.254.169.254`) are rejected to prevent SSRF and DNS rebinding.
+- Redirects (`follow_redirects=False`) and environment proxies (`trust_env=False`) are disabled.
+- Unexpected HTTP statuses (including `3xx` redirects) are classified as `FAIL`; timeouts and connection errors are classified conservatively as `UNKNOWN`.
+- Aggregated readiness responses carry `_security.source = "deployment_readiness"`, `trusted = False`, and `execution_authorized = False`.
+
+### Artifact Identity and Scope Limitations
+
+- **Running-Candidate Promotion Gate**: Docker and HTTP checks evaluate an already-running candidate, not an application that has never been deployed.
+- **Build Equivalence**: A passing GitHub Actions run does **not** prove the running Docker container contains the same build unless `expected_image` (or `sha256:` digest) is configured and verified (`artifact_identity.pipeline_proves_running_container` is always `false`).
+- **Evidence Freshness**: GitHub pipeline evidence older than `freshness_policy.max_age_seconds` is rejected as `UNKNOWN` (stale).
+
+### Example Readiness Report
+
+```json
+{
+  "target": "devopspilot-local",
+  "application": "devopspilot",
+  "environment": "development",
+  "gate_type": "running_candidate_promotion",
+  "decision": "BLOCKED",
+  "deployment_ready": false,
+  "checks": {
+    "github_pipeline": { "status": "FAIL" },
+    "docker_containers": { "status": "PASS" },
+    "application_http_health": { "status": "PASS" }
+  },
+  "blocking_reasons": [
+    "github_pipeline: Workflow run concluded with 'failure'."
+  ],
+  "artifact_identity": {
+    "status": "NOT_REQUIRED",
+    "pipeline_proves_running_container": false
+  }
+}
+```
