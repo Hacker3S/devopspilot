@@ -163,3 +163,56 @@ def test_oversized_log_text_truncated():
     cleaned, _, truncated = sanitize_log_text(huge)
     assert truncated is True
     assert len(cleaned) == MAX_LOG_TEXT_CHARS
+
+
+def test_truncated_private_key_and_oversized_line_and_split_chunk_redaction():
+    # 1. Truncated private key without END marker
+    trunc_key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEApartialkey"
+    cleaned_key, count, _ = sanitize_log_text(trunc_key)
+    assert count >= 1
+    assert "MIIEowIBAAKCAQEApartialkey" not in cleaned_key
+    assert "[REDACTED_TRUNCATED_PRIVATE_KEY]" in cleaned_key
+
+    # 2. Truncated stream drops final potentially partial line
+    partial_payload = {
+        "container": "app",
+        "text": (
+            "2027-01-01T10:00:00Z ERROR: connection refused\n"
+            "2027-01-01T10:00:01Z ERROR: token=ghp_partial"
+        ),
+        "bytes_collected": 95,
+        "truncated": True,
+        "incomplete": False,
+    }
+    res_trunc = analyze_log_payload(partial_payload)
+    assert res_trunc.lines_analyzed == 1
+    assert "ghp_partial" not in str(res_trunc.to_dict())
+
+    # 3. Oversized single line suppresses excerpt
+    oversized_line = "2027-01-01T10:00:00Z ERROR: " + ("A" * 600)
+    res_over = analyze_log_payload(
+        {
+            "container": "app",
+            "text": oversized_line,
+            "bytes_collected": len(oversized_line),
+            "truncated": False,
+            "incomplete": False,
+        }
+    )
+    assert res_over.findings[0].excerpts == ("[EXCERPT_SUPPRESSED_OVERSIZED_LINE]",)
+
+    # 4. Credential split across stream chunks is reassembled and redacted
+    container = MagicMock()
+    container.logs.return_value = iter(
+        [
+            b"2027-01-01T10:00:00Z ERROR: password=super",
+            b"secret_split_value\n",
+        ]
+    )
+    sdk = MagicMock()
+    sdk.containers.get.return_value = container
+    with DockerClient(client=sdk) as client:
+        raw_log = client.get_container_logs("devopspilot-healthy")
+    res_split = analyze_log_payload(raw_log)
+    assert "supersecret_split_value" not in str(res_split.to_dict())
+    assert res_split.redaction_count >= 1

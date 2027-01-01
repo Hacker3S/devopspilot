@@ -405,8 +405,8 @@ DevOpsPilot implements an evidence-based, non-destructive **DevOps Incident Dete
 
 ### Deterministic Severity Rules
 
-- `CRITICAL`: Confirmed active runtime outage (`docker_containers=FAIL` and `application_http_health=FAIL`) or `OOMKilled=true`.
-- `HIGH`: Confirmed runtime failure in either target Docker container or HTTP health endpoint.
+- `CRITICAL`: Confirmed active outage with explicit supporting evidence of critical or widespread service impact.
+- `HIGH`: Confirmed target application outage (e.g., `OOMKilled=true`, container failure, or HTTP health failure) without inferred business/customer impact.
 - `MEDIUM`: Degraded or partial runtime state (e.g., HTTP probe timeout with healthy container, or error signatures in logs while runtime probes pass).
 - `LOW`: All runtime checks pass (`NO_ACTIVE_INCIDENT`) or CI/CD-only failure with healthy runtime (`CI_CD_FAILURE_ONLY`).
 - `UNKNOWN`: Both Docker and HTTP runtime evidence are unavailable or inconclusive.

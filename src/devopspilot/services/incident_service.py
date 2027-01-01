@@ -446,6 +446,7 @@ def evaluate_incident(
     collected: dict[str, Any],
     *,
     symptom: str | None = None,
+    confirmed_critical_impact: bool = False,
 ) -> IncidentReport:
     """Deterministically classify incident severity, status, hypotheses, and recommendations."""
 
@@ -697,18 +698,27 @@ def evaluate_incident(
             )
         )
 
-    # Determine status and deterministic impact-based severity
-    if any_oom or (
+    # Determine status and deterministic impact-based severity.
+    # Technical failures alone (including OOMKilled=true or single-target outage)
+    # produce HIGH unless explicit critical/widespread service impact is confirmed.
+    if confirmed_critical_impact and (
+        docker_check.status == CheckStatus.FAIL or http_check.status == CheckStatus.FAIL
+    ):
+        incident_status = IncidentStatus.ACTIVE_INCIDENT
+        severity = IncidentSeverity.CRITICAL
+        severity_rationale = "Confirmed active outage with explicit critical or widespread service impact."
+    elif any_oom or (
         docker_check.status == CheckStatus.FAIL
         and http_check.status == CheckStatus.FAIL
     ):
         incident_status = IncidentStatus.ACTIVE_INCIDENT
-        severity = IncidentSeverity.CRITICAL
+        severity = IncidentSeverity.HIGH
         severity_rationale = (
-            "Confirmed active runtime outage: target container failed/OOMKilled and "
-            "application HTTP health is failing."
-            if not any_oom
-            else "Confirmed out-of-memory termination (OOMKilled=true) on target container."
+            "Confirmed target application outage (OOMKilled=true); "
+            "not elevated to CRITICAL without explicit widespread/business impact evidence."
+            if any_oom
+            else "Confirmed target application outage (Docker container and HTTP health failing); "
+            "not elevated to CRITICAL without explicit widespread/business impact evidence."
         )
     elif (
         docker_check.status == CheckStatus.FAIL or http_check.status == CheckStatus.FAIL

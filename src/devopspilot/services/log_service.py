@@ -22,8 +22,8 @@ _REDACTION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         "[REDACTED_PRIVATE_KEY]",
     ),
     (
-        re.compile(r"-----BEGIN [A-Z0-9 ]{1,40} PRIVATE KEY-----"),
-        "[REDACTED_PRIVATE_KEY_HEADER]",
+        re.compile(r"-----BEGIN [A-Z0-9 ]{1,40} PRIVATE KEY-----[\s\S]{0,8192}$"),
+        "[REDACTED_TRUNCATED_PRIVATE_KEY]",
     ),
     (
         re.compile(
@@ -260,9 +260,14 @@ def analyze_log_payload(
 
     sanitized_text, redaction_count, text_truncated = sanitize_log_text(raw_text)
     lines = sanitized_text.splitlines()
+    is_truncated = stream_truncated or text_truncated
+    if is_truncated and lines:
+        # Drop the final potentially mid-token truncated line so partial credentials
+        # cannot leak into excerpts.
+        lines = lines[:-1]
     if len(lines) > MAX_LOG_LINES:
         lines = lines[-MAX_LOG_LINES:]
-        text_truncated = True
+        is_truncated = True
 
     buckets: dict[str, dict[str, Any]] = {}
     undated_finding_count = 0
@@ -288,7 +293,10 @@ def analyze_log_payload(
         if not matched_categories:
             continue
 
-        excerpt = message.strip()[:MAX_EXCERPT_CHARS]
+        if len(message.strip()) > 512:
+            excerpt = "[EXCERPT_SUPPRESSED_OVERSIZED_LINE]"
+        else:
+            excerpt = message.strip()[:MAX_EXCERPT_CHARS]
         for category in matched_categories:
             bucket = buckets.setdefault(
                 category,
@@ -329,7 +337,7 @@ def analyze_log_payload(
         container=container,
         lines_analyzed=len(lines),
         bytes_collected=bytes_collected,
-        truncated=stream_truncated or text_truncated,
+        truncated=is_truncated,
         incomplete=incomplete,
         redaction_count=redaction_count,
         findings=findings,

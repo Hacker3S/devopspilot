@@ -149,11 +149,18 @@ def test_oom_killed_vs_exit_code_137():
         health_client=HealthClient(transport=httpx.MockTransport(_raise_connect_error)),
     )
     report = evaluate_incident(_target(), collected)
-    assert report.severity == IncidentSeverity.CRITICAL
+    assert report.severity == IncidentSeverity.HIGH
+    assert "not elevated to CRITICAL" in report.severity_rationale
     assert report.incident_status == IncidentStatus.ACTIVE_INCIDENT
     assert report.hypotheses[0].cause_category == "out_of_memory_termination"
     assert report.hypotheses[0].confidence == HypothesisConfidence.HIGH
     assert report.automatic_recovery is False
+
+    # CRITICAL only with explicit critical/widespread service impact evidence
+    report_critical = evaluate_incident(
+        _target(), collected, confirmed_critical_impact=True
+    )
+    assert report_critical.severity == IncidentSeverity.CRITICAL
 
     # Exit code 137 WITHOUT OOMKilled=true -> NOT confirmed OOM
     sigkill_attrs = {
@@ -238,7 +245,7 @@ def test_database_failure_and_crash_loop_and_healthy():
     cats = {h.cause_category for h in report.hypotheses}
     assert "container_crash_loop" in cats
     assert "database_dependency_failure" in cats
-    assert report.severity == IncidentSeverity.CRITICAL
+    assert report.severity == IncidentSeverity.HIGH
 
     # Healthy system -> NO_ACTIVE_INCIDENT
     healthy_attrs = {
