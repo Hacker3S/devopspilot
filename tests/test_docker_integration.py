@@ -566,7 +566,7 @@ def test_mcp_server_capabilities_registered():
     resources = mcp._resource_manager.list_resources()
     prompts = mcp._prompt_manager.list_prompts()
 
-    assert len(tools) == 15
+    assert len(tools) == 19
     assert len(resources) == 3
     assert len(prompts) == 3
 
@@ -580,4 +580,8 @@ def test_mcp_server_capabilities_registered():
         "check_application_health",
         "evaluate_deployment_readiness",
         "get_deployment_requirements",
+        "analyze_container_logs",
+        "get_incident_timeline",
+        "diagnose_incident",
+        "recommend_incident_recovery",
     }.issubset(tool_names)

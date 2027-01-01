@@ -2,6 +2,7 @@ import errno
 import math
 import os
 import re
+import time
 from typing import Any, Self
 
 import docker
@@ -20,6 +21,11 @@ from devopspilot.exceptions import (
 
 MAX_CONTAINERS = 100
 DEFAULT_TIMEOUT_SECONDS = 10.0
+DEFAULT_LOG_TAIL = 100
+MAX_LOG_TAIL = 500
+DEFAULT_LOG_LOOKBACK_MINUTES = 15
+MAX_LOG_LOOKBACK_MINUTES = 60
+MAX_LOG_BYTES = 262144  # 256 KiB
 CONTAINER_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 ALLOWED_LOCAL_HOST_PREFIXES = ("npipe://", "unix://")
 
@@ -295,3 +301,123 @@ class DockerClient:
             raise DockerError("Unexpected container stats payload.")
 
         return stats
+
+    @staticmethod
+    def _validate_log_params(
+        tail: Any,
+        lookback_minutes: Any,
+        max_bytes: Any,
+    ) -> tuple[int, int, int]:
+        if type(tail) is not int or not 1 <= tail <= MAX_LOG_TAIL:
+            raise InputValidationError(
+                f"tail must be an integer between 1 and {MAX_LOG_TAIL}."
+            )
+        if (
+            type(lookback_minutes) is not int
+            or not 1 <= lookback_minutes <= MAX_LOG_LOOKBACK_MINUTES
+        ):
+            raise InputValidationError(
+                f"lookback_minutes must be an integer between 1 and {MAX_LOG_LOOKBACK_MINUTES}."
+            )
+        if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_LOG_BYTES:
+            raise InputValidationError(
+                f"max_bytes must be an integer between 1 and {MAX_LOG_BYTES}."
+            )
+        return tail, lookback_minutes, max_bytes
+
+    def get_container_logs(
+        self,
+        container: str,
+        *,
+        tail: int = DEFAULT_LOG_TAIL,
+        lookback_minutes: int = DEFAULT_LOG_LOOKBACK_MINUTES,
+        max_bytes: int = MAX_LOG_BYTES,
+    ) -> dict[str, Any]:
+        """Retrieve bounded, non-following read-only logs for a container."""
+
+        validated = self._validate_container(container)
+        v_tail, v_lookback, v_max_bytes = self._validate_log_params(
+            tail, lookback_minutes, max_bytes
+        )
+        client = self._require_client()
+
+        try:
+            container_obj = client.containers.get(validated)
+        except Exception as error:
+            raise self._map_exception(error) from error
+
+        since_ts = int(time.time()) - (v_lookback * 60)
+        deadline = time.monotonic() + self.timeout
+        chunks: list[bytes] = []
+        collected_bytes = 0
+        truncated = False
+        incomplete = False
+
+        try:
+            log_stream = container_obj.logs(
+                stdout=True,
+                stderr=True,
+                stream=True,
+                follow=False,
+                tail=v_tail,
+                since=since_ts,
+                timestamps=True,
+            )
+        except Exception as error:
+            raise self._map_exception(error) from error
+
+        try:
+            if isinstance(log_stream, (bytes, bytearray)):
+                raw = bytes(log_stream)
+                if len(raw) > v_max_bytes:
+                    raw = raw[:v_max_bytes]
+                    truncated = True
+                collected_bytes = len(raw)
+                chunks.append(raw)
+            elif isinstance(log_stream, str):
+                raw = log_stream.encode("utf-8", errors="replace")
+                if len(raw) > v_max_bytes:
+                    raw = raw[:v_max_bytes]
+                    truncated = True
+                collected_bytes = len(raw)
+                chunks.append(raw)
+            else:
+                for chunk in log_stream:
+                    if time.monotonic() > deadline:
+                        incomplete = True
+                        truncated = True
+                        break
+                    if isinstance(chunk, str):
+                        chunk_bytes = chunk.encode("utf-8", errors="replace")
+                    elif isinstance(chunk, (bytes, bytearray)):
+                        chunk_bytes = bytes(chunk)
+                    else:
+                        incomplete = True
+                        continue
+
+                    remaining = v_max_bytes - collected_bytes
+                    if len(chunk_bytes) > remaining:
+                        chunks.append(chunk_bytes[:remaining])
+                        collected_bytes += remaining
+                        truncated = True
+                        break
+
+                    chunks.append(chunk_bytes)
+                    collected_bytes += len(chunk_bytes)
+        except Exception as error:
+            raise self._map_exception(error) from error
+        finally:
+            if hasattr(log_stream, "close"):
+                log_stream.close()
+
+        text = b"".join(chunks).decode("utf-8", errors="replace")
+        return {
+            "container": validated,
+            "text": text,
+            "bytes_collected": collected_bytes,
+            "tail": v_tail,
+            "lookback_minutes": v_lookback,
+            "max_bytes": v_max_bytes,
+            "truncated": truncated,
+            "incomplete": incomplete,
+        }
