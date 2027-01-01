@@ -25,6 +25,12 @@ from devopspilot.tools.github_tools import (
     list_github_workflow_runs,
     list_github_workflows,
 )
+from devopspilot.tools.incident_tools import (
+    analyze_container_logs,
+    diagnose_incident,
+    get_incident_timeline,
+    recommend_incident_recovery,
+)
 from devopspilot.tools.pipeline_tools import evaluate_pipeline_status
 from devopspilot.tools.project_tools import get_project_status
 from devopspilot.tools.readiness_tools import (
@@ -83,6 +89,25 @@ READINESS_CONFIG_ANNOTATIONS = ToolAnnotations(
 mcp.tool(annotations=HEALTH_CHECK_ANNOTATIONS)(check_application_health)
 mcp.tool(annotations=READINESS_GATE_ANNOTATIONS)(evaluate_deployment_readiness)
 mcp.tool(annotations=READINESS_CONFIG_ANNOTATIONS)(get_deployment_requirements)
+
+# Incident Detective MCP tools (read-only, non-destructive)
+INCIDENT_LOCAL_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=False,
+)
+INCIDENT_OPEN_WORLD_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
+)
+
+mcp.tool(annotations=INCIDENT_LOCAL_ANNOTATIONS)(analyze_container_logs)
+mcp.tool(annotations=INCIDENT_OPEN_WORLD_ANNOTATIONS)(get_incident_timeline)
+mcp.tool(annotations=INCIDENT_OPEN_WORLD_ANNOTATIONS)(diagnose_incident)
+mcp.tool(annotations=INCIDENT_OPEN_WORLD_ANNOTATIONS)(recommend_incident_recovery)
 
 # MCP resources
 mcp.resource("devopspilot://project/info")(get_project_info)

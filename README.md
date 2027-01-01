@@ -75,7 +75,7 @@ hands-on engineering.
 
 ## Current Development Status
 
-Phase 5: Deployment Readiness Gate - Completed (21 MCP capabilities: 15 tools, 3 resources, 3 prompts)
+Phase 6: DevOps Incident Detective - Completed (25 MCP capabilities: 19 tools, 3 resources, 3 prompts)
 
 ## Implemented MCP Capabilities
 
@@ -98,6 +98,10 @@ Phase 5: Deployment Readiness Gate - Completed (21 MCP capabilities: 15 tools, 3
 | `check_application_health` | Probe an operator-allowlisted loopback HTTP health target |
 | `evaluate_deployment_readiness` | Evaluate GitHub, Docker, and HTTP health evidence into a deterministic gate decision |
 | `get_deployment_requirements` | Return configured readiness policy and requirements for a named target |
+| `analyze_container_logs` | Return bounded, sanitized container log findings for an approved target |
+| `get_incident_timeline` | Construct a UTC-normalized incident timeline from collected evidence |
+| `diagnose_incident` | Collect multi-source evidence and return a structured incident report |
+| `recommend_incident_recovery` | Return evidence-based, non-destructive recovery recommendations |
 
 ### Resources
 
@@ -135,9 +139,10 @@ Phase 5: Deployment Readiness Gate - Completed (21 MCP capabilities: 15 tools, 3
 
 ## Testing and Code Quality
 
-The project includes 136 automated unit and integration tests covering
+The project includes 157 automated unit and integration tests covering
 core tools, resources, prompts, GitHub integration, Docker integration,
-HTTP health checking, deployment readiness policy, input validation, and security metadata.
+HTTP health checking, deployment readiness policy, log sanitization,
+incident investigation, input validation, and security metadata.
 
 Run tests:
 
@@ -174,7 +179,7 @@ Check formatting:
 - [x] GitHub Actions API integration
 - [x] Docker monitoring integration
 - [x] Deployment Readiness Gate
-- [ ] DevOps Incident Detective
+- [x] DevOps Incident Detective
 - [ ] Automated CI/CD pipeline
 - [ ] Dockerized MCP server
 - [ ] Documentation and demonstration
@@ -376,3 +381,59 @@ MCP callers cannot disable mandatory checks or supply arbitrary health URLs.
   }
 }
 ```
+
+## DevOps Incident Detective
+
+DevOpsPilot implements an evidence-based, non-destructive **DevOps Incident Detective** that correlates GitHub Actions, Docker container runtime state, bounded/sanitized container logs, and loopback HTTP health probes into deterministic incident reports.
+
+### Architecture
+
+- `src/devopspilot/models/incident.py`: Typed enums (`IncidentSeverity`, `HypothesisConfidence`, `IncidentStatus`) and frozen dataclasses (`LogFinding`, `LogAnalysisResult`, `EvidenceRecord`, `TimelineEvent`, `RootCauseHypothesis`, `RecoveryRecommendation`, `IncidentReport`).
+- `src/devopspilot/clients/docker_client.py`: Extended with `get_container_logs(...)` enforcing `tail` (default 100, max 500), `lookback_minutes` (default 15, max 60), `max_bytes` (max 256 KiB during streaming), `follow=False`, finite timeouts, and reliable stream closure. No raw log retrieval MCP tool is exposed.
+- `src/devopspilot/services/log_service.py`: Linear-time secret redaction, terminal control-character normalization, and deterministic error-signature classification (`out_of_memory`, `database_connection_failure`, `connection_refused`, `network_dns_failure`, `timeout_error`, `permission_denied`, `address_already_in_use`, `missing_configuration`, `http_5xx_error`, `restart_crash_indicator`, `application_exception`).
+- `src/devopspilot/services/incident_service.py`: Independent multi-source evidence collection, UTC-normalized timeline builder, deterministic impact-based severity rules, and ranked root cause hypothesis engine.
+- `src/devopspilot/tools/incident_tools.py`: Four read-only MCP tools registered in `server.py`.
+
+### Incident Detective MCP Tools
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `analyze_container_logs` | `target: str`, `tail: int = 100`, `lookback_minutes: int = 15` | Return bounded, sanitized log findings for an approved target |
+| `get_incident_timeline` | `target: str`, `run_id: int \| None = None` | Return UTC-normalized chronological events and undated observations |
+| `diagnose_incident` | `target: str`, `symptom: str \| None = None`, `run_id: int \| None = None` | Collect evidence and return a structured `IncidentReport` |
+| `recommend_incident_recovery` | `target: str`, `symptom: str \| None = None`, `run_id: int \| None = None` | Return prioritized, non-destructive, human-approved recommendations |
+
+### Deterministic Severity Rules
+
+- `CRITICAL`: Confirmed active runtime outage (`docker_containers=FAIL` and `application_http_health=FAIL`) or `OOMKilled=true`.
+- `HIGH`: Confirmed runtime failure in either target Docker container or HTTP health endpoint.
+- `MEDIUM`: Degraded or partial runtime state (e.g., HTTP probe timeout with healthy container, or error signatures in logs while runtime probes pass).
+- `LOW`: All runtime checks pass (`NO_ACTIVE_INCIDENT`) or CI/CD-only failure with healthy runtime (`CI_CD_FAILURE_ONLY`).
+- `UNKNOWN`: Both Docker and HTTP runtime evidence are unavailable or inconclusive.
+
+### Log Sanitization & Security Limitations
+
+- Pattern-based redaction strips Bearer tokens, GitHub PATs, cloud keys, JWTs, DB URI credentials, private key blocks, cookies, sensitive query params, and key-value secrets.
+- **Limitation:** Pattern-based redaction reduces exposure risk but cannot guarantee removal of every possible sensitive value.
+- All log findings, symptoms, and external payloads are labeled untrusted (`_security.source = "docker_logs"` or `"incident_investigation"`), and `automatic_recovery` is always `false`.
+
+### Example Incident Report
+
+```json
+{
+  "investigation_id": "inc-a1b2c3d4e5f6",
+  "target": "devopspilot-local",
+  "incident_status": "ACTIVE_INCIDENT",
+  "severity": "CRITICAL",
+  "hypotheses": [
+    {
+      "hypothesis_id": "hyp-oom-killed",
+      "cause_category": "out_of_memory_termination",
+      "confidence": "HIGH",
+      "supporting_evidence_ids": ["ev-docker-containers"]
+    }
+  ],
+  "automatic_recovery": false
+}
+```
+

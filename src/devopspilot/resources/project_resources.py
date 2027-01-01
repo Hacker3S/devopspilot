@@ -17,7 +17,7 @@ def get_project_info() -> str:
             "Pytest",
             "Ruff",
         ],
-        "development_stage": "Deployment Readiness Gate Integration",
+        "development_stage": "DevOps Incident Detective Integration",
     }
 
     return json.dumps(project_info, indent=4)
@@ -75,6 +75,12 @@ def get_diagnostic_runbook() -> str:
 2. Run `evaluate_deployment_readiness` to collect GitHub, Docker, and HTTP evidence.
 3. Never override a `BLOCKED` or `UNKNOWN` decision; resolve failures or gather fresh evidence first.
 4. Remember this is an advisory running-candidate promotion gate and never triggers deployment.
+
+## Incident Investigation (Incident Detective)
+1. Run `diagnose_incident` for the affected target and symptom.
+2. Inspect sanitized log findings with `analyze_container_logs` (never raw logs).
+3. Review UTC event ordering and undated observations with `get_incident_timeline`.
+4. Generate non-destructive, human-approved steps with `recommend_incident_recovery` (`automatic_recovery=false`).
 
 ## Security Rules
 - Never expose credentials.

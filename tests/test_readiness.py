@@ -461,7 +461,7 @@ def test_prompt_and_server_capability_counts():
     tools = mcp._tool_manager.list_tools()
     resources = mcp._resource_manager.list_resources()
     prompts = mcp._prompt_manager.list_prompts()
-    assert len(tools) == 15
+    assert len(tools) == 19
     assert len(resources) == 3
     assert len(prompts) == 3
 
